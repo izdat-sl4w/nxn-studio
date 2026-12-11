@@ -15,6 +15,7 @@ Native macOS client (SwiftUI) for [seedds/nxnative](https://github.com/seedds/nx
 - **Live tracking** — consumes the script's `--progress json`: progress ring, pipeline stages, counters, throughput, ETA, colourised log, auto-scroll, copy, log file. Background builds are flagged in the sidebar.
 - **Installable diagnostics** — Homebrew, git, Python, modules, Xcode, iOS SDK, Metal compiler, XcodeGen, zstd, .NET and glslang, each with its command. One **Install** button per missing tool, **Install all** for the list, and a live install log with interruption.
 - **nxnative updates** — `git fetch`, comparison with the upstream branch, and an **Up to date** / **N behind** badge next to the button. `git pull --ff-only` runs from the client, then profiles are reloaded. A changelog sheet lists what the last pull brought in.
+- **Mods** — browse GameBanana for the selected game, install a mod with one click, switch it on or off, and see the game's installed mods on its build page. Mods are RomFS overlays; code plugins are prepared with nxnative's `prepare_mod.py`.
 - **What's new** — pull requests from the public GitHub API (single request, 100 PRs): open and recently merged work, authors, labels, filters, an unseen badge, and the remaining API quota.
 - **History** — succeeded/failed builds, duration, output, reveal in Finder, direct launch of the produced Mac app.
 - **Appearance** — Night / OLED / Day themes, five accent colours, sidebar or floating dock navigation, French or English interface.
@@ -82,9 +83,26 @@ The client ID stays in preferences, the secret in the **Keychain**. Artwork stay
 
 ![IGDB artwork](docs/igdb.jpg)
 
+## Mods (GameBanana)
+
+The **Mods** tab (`⌘6`) links a game to its GameBanana page and lists that game's mods, newest or most popular, with a search inside the game. **Install** downloads the mod's file, unpacks it (zip, 7z, rar; 7z/rar need `brew install sevenzip`) and stores it under:
+
+```
+~/Library/Application Support/NXN Studio/Mods/<title ID>/<mod>/
+  romfs/      the files the game reads over its own RomFS
+  exefs/      code plugins (subsdk), prepared into exefs/nxnative/
+  mod.json    name, author, source, enabled state
+```
+
+Enabling a mod rewrites `DM_ROMFS_OVERLAY` in the player's `~/Library/Application Support/nxnative/<title ID>/env.txt`; the Mac host layers the enabled mods over the game's RomFS at its next launch (the built app reads that file itself, so this works for apps installed earlier). Other variables in `env.txt` are kept. A mod's `exefs/main` is refused, as nxnative refuses it; DLC-targeted overlays are listed but not applied yet.
+
+Mods run as part of the game: install them from sources you trust. The build page shows the same list for the game being built, with per-mod switches.
+
+![Mods](docs/mods.jpg)
+
 ## Shortcuts
 
-- `⌘1` library, `⌘2` launcher, `⌘3` build, `⌘4` what's new, `⌘5` settings
+- `⌘1` library, `⌘2` launcher, `⌘3` build, `⌘4` what's new, `⌘5` settings, `⌘6` mods
 - `⌘R` rescan profiles
 - `⇧⌘D` check the environment
 
@@ -106,6 +124,9 @@ Sources/NXNStudio/
     ArtworkStore.swift      IGDB lookup and artwork cache
     Launcher.swift          scanning built games on the Mac
     UpdateService.swift     signed app updates
+    GameBanana.swift        GameBanana API, link per title ID
+    ModStore.swift          mod install, RomFS overlay env.txt
+    PackageInspector.swift  NSP completeness check
     Localization.swift      French/English table
   Design/
     Theme.swift             palette, themes, typography, formatting

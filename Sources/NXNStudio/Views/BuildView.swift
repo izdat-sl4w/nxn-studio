@@ -132,6 +132,7 @@ struct BuildFormView: View {
     @State private var copied = false
     @State private var packages: [BuildPackage] = []
     @State private var packagesSource = ""
+    @State private var knownPackages: Set<String> = []
 
     private var requiredFailures: [ToolCheck] {
         checker.checks.filter { $0.required && ($0.state == .missing || $0.state == .warn) }
@@ -146,6 +147,7 @@ struct BuildFormView: View {
                     sourceSection
                     contentSection
                     optionsSection
+                    modsSection
                     advancedSection
                 }
                 .padding(.horizontal, 30)
@@ -172,6 +174,18 @@ struct BuildFormView: View {
         }
         .onChange(of: state.draft.sourcePath) {
             loadPackages()
+        }
+        .onChange(of: state.dlcFolderPath) {
+            loadPackages()
+        }
+    }
+
+    // MARK: Mods
+
+    @ViewBuilder
+    private var modsSection: some View {
+        if game.id.count == 16 {
+            ModsSummaryPanel(game: game)
         }
     }
 
@@ -202,6 +216,14 @@ struct BuildFormView: View {
                     .padding(.top, 14)
                     .padding(.bottom, 10)
 
+                    dlcFolderRow
+                    Hairline()
+
+                    if let blocker = blockingPackages.first {
+                        incompleteNotice(blocker)
+                        Hairline()
+                    }
+
                     ForEach(packages) { package in
                         Hairline().padding(.leading, 16)
                         packageRow(package)
@@ -214,6 +236,8 @@ struct BuildFormView: View {
                         .padding(.horizontal, 16)
                         .padding(.vertical, 9)
                         .frame(maxWidth: .infinity, alignment: .leading)
+
+
                 }
             }
         }
@@ -221,6 +245,98 @@ struct BuildFormView: View {
 
     private var selectedCount: Int {
         packages.filter { isSelected($0) }.count
+    }
+
+    /// Selected packages whose own table does not fit in the file: the build
+    /// cannot read them. nxnative would stop on the first one, after minutes.
+    private var blockingPackages: [BuildPackage] {
+        packages.filter { isSelected($0) && $0.integrity.isBlocking }
+    }
+
+    private var canStart: Bool {
+        state.draft.isReady && blockingPackages.isEmpty
+    }
+
+    private var dlcFolderRow: some View {
+        HStack(spacing: 9) {
+            Image(systemName: "folder.badge.plus")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(Theme.textTertiary)
+                .frame(width: 16)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(L.t("Dossier DLC", "DLC folder"))
+                    .font(.label(10, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary)
+                Text(state.dlcFolderPath.isEmpty
+                     ? L.t("Aucun — seuls les paquets posés à côté de la base sont lus", "None — only the packages beside the base are read")
+                     : (state.dlcFolderPath as NSString).abbreviatingWithTildeInPath)
+                    .font(.label(8.5))
+                    .foregroundStyle(Theme.textTertiary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            Spacer(minLength: 8)
+
+            Button(L.t("Choisir…", "Choose…")) { state.chooseDLCFolder() }
+                .buttonStyle(.plain)
+                .font(.label(9, weight: .medium))
+                .foregroundStyle(Theme.textSecondary)
+
+            if !state.dlcFolderPath.isEmpty {
+                Button(L.t("Effacer", "Clear")) { state.dlcFolderPath = "" }
+                    .buttonStyle(.plain)
+                    .font(.label(9, weight: .medium))
+                    .foregroundStyle(Theme.textTertiary)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+    }
+
+    private func incompleteNotice(_ package: BuildPackage) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(Theme.warning)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(package.kind == .base
+                     ? L.t("Base incomplète", "Incomplete base")
+                     : L.t("Fichier incomplet", "Incomplete file"))
+                    .font(.label(9.5, weight: .semibold))
+                    .foregroundStyle(Theme.warning)
+                Text(incompleteMessage(package))
+                    .font(.label(9))
+                    .foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .lineSpacing(1.5)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.warning.opacity(0.06))
+    }
+
+    private func missingLabel(_ package: BuildPackage) -> String {
+        ByteCountFormatter.string(fromByteCount: package.integrity.missingBytes ?? 0, countStyle: .file)
+    }
+
+    private func incompleteMessage(_ package: BuildPackage) -> String {
+        if case .unreadable(let reason) = package.integrity {
+            return L.t("\(package.name) n'est pas un paquet lisible (\(reason)).",
+                       "\(package.name) is not a readable package (\(reason)).")
+        }
+        let missing = ByteCountFormatter.string(fromByteCount: package.integrity.missingBytes ?? 0,
+                                                countStyle: .file)
+        if package.kind == .base {
+            return L.t("Il manque \(missing) dans ce fichier : le téléchargement a été interrompu. Retélécharge-le, puis relance la build.",
+                       "\(missing) are missing from this file: the download was interrupted. Download it again, then start the build.")
+        }
+        return L.t("Il manque \(missing). Décoche-le ou retélécharge-le.",
+                   "\(missing) are missing. Uncheck it or download it again.")
     }
 
     private func isSelected(_ package: BuildPackage) -> Bool {
@@ -267,16 +383,24 @@ struct BuildFormView: View {
                         .foregroundStyle(selected ? Theme.text : Theme.textSecondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    Text(verbatim: "\(package.kind.label) · \(package.versionLabel)")
-                        .font(.label(8.5))
-                        .foregroundStyle(Theme.textTertiary)
+                    if let problem = package.problemLabel {
+                        Text(verbatim: problem)
+                            .font(.label(8.5))
+                            .foregroundStyle(Theme.warning)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    } else {
+                        Text(verbatim: "\(package.kind.label) · \(package.versionLabel)")
+                            .font(.label(8.5))
+                            .foregroundStyle(Theme.textTertiary)
+                    }
                 }
 
                 Spacer(minLength: 8)
 
                 Text(package.sizeLabel)
                     .font(.mono(8.5))
-                    .foregroundStyle(Theme.textTertiary)
+                    .foregroundStyle(package.integrity.isBlocking ? Theme.warning : Theme.textTertiary)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
@@ -296,24 +420,36 @@ struct BuildFormView: View {
 
     private func loadPackages() {
         guard let url = state.draft.sourceURL,
-              ["nsp", "nsz", "xci", "xcz"].contains(url.pathExtension.lowercased()) else {
+              BuildContent.packageExtensions.contains(url.pathExtension.lowercased()) else {
             packages = []
             packagesSource = ""
+            knownPackages = []
             state.draft.includedPackages = []
             return
         }
         let baseID = game.id.count == 16 ? game.id : nil
-        let list = BuildContent.packages(beside: url, baseID: baseID)
+        let folder = state.dlcFolderPath.isEmpty
+            ? nil
+            : URL(fileURLWithPath: (state.dlcFolderPath as NSString).expandingTildeInPath)
+        let list = BuildContent.packages(beside: url, baseID: baseID, dlcFolder: folder)
+
+        let sourceChanged = packagesSource != url.path
+        let previous = Set(state.draft.includedPackages)
         packages = list
-        if packagesSource != url.path {
+        if sourceChanged {
             packagesSource = url.path
-            state.draft.includedPackages = []
-        }
-        if state.draft.includedPackages.isEmpty {
             state.draft.includedPackages = list
                 .filter { $0.kind != .other }
                 .map(\.path)
+        } else {
+            // Keep what the user unchecked, add what a newly chosen DLC folder brought.
+            var selection = previous.intersection(list.map(\.path))
+            for package in list where !knownPackages.contains(package.path) && package.kind != .other {
+                selection.insert(package.path)
+            }
+            state.draft.includedPackages = Array(selection)
         }
+        knownPackages = Set(list.map(\.path))
     }
 
     // MARK: Header
@@ -725,10 +861,21 @@ struct BuildFormView: View {
                             ProgressView().controlSize(.mini).scaleEffect(0.7)
                         }
                     }
-                    Text(L.t("Première build : 30–60 min selon le jeu. Prévoyez 2× la taille du jeu + 10 Go."))
-                        .font(.label(9.5))
-                        .foregroundStyle(Theme.textTertiary)
-                        .lineLimit(1)
+                    if let blocker = blockingPackages.first {
+                        Text(blocker.kind == .base
+                             ? L.t("Base incomplète · \(missingLabel(blocker)) manquants — retélécharge le fichier pour lancer la build.",
+                                   "Incomplete base · \(missingLabel(blocker)) missing — download the file again to start the build.")
+                             : L.t("Un fichier sélectionné est incomplet · \(missingLabel(blocker)) manquants — décoche-le ou retélécharge-le.",
+                                   "A selected file is incomplete · \(missingLabel(blocker)) missing — uncheck it or download it again."))
+                            .font(.label(9.5, weight: .medium))
+                            .foregroundStyle(Theme.warning)
+                            .lineLimit(1)
+                    } else {
+                        Text(L.t("Première build : 30–60 min selon le jeu. Prévoyez 2× la taille du jeu + 10 Go."))
+                            .font(.label(9.5))
+                            .foregroundStyle(Theme.textTertiary)
+                            .lineLimit(1)
+                    }
                 }
 
                 Spacer(minLength: 8)
@@ -751,23 +898,28 @@ struct BuildFormView: View {
                         Image(systemName: "bolt.fill").font(.system(size: 11, weight: .bold))
                         Text(L.t("Lancer la build")).font(.label(12.5, weight: .semibold))
                     }
-                    .foregroundStyle(.black.opacity(state.draft.isReady ? 0.92 : 0.35))
+                    .foregroundStyle(.black.opacity(canStart ? 0.92 : 0.35))
                     .padding(.horizontal, 20)
                     .frame(height: 40)
                     .background(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .fill(Theme.emberGradient)
-                            .opacity(state.draft.isReady ? 1 : 0.4)
+                            .opacity(canStart ? 1 : 0.4)
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .strokeBorder(Theme.fill(0.18), lineWidth: 1)
                     )
-                    .shadow(color: Theme.ember.opacity(state.draft.isReady ? 0.3 : 0), radius: 16, y: 6)
+                    .shadow(color: Theme.ember.opacity(canStart ? 0.3 : 0), radius: 16, y: 6)
                 }
                 .buttonStyle(.plain)
-                .disabled(!state.draft.isReady)
-                .help(state.draft.isReady ? L.t("Démarrer la build") : L.t("Choisissez d'abord une source"))
+                .disabled(!canStart)
+                .help(canStart
+                      ? L.t("Démarrer la build")
+                      : blockingPackages.isEmpty
+                        ? L.t("Choisissez d'abord une source")
+                        : L.t("Un fichier sélectionné est incomplet : voir le détail sous les contenus du build.",
+                             "A selected file is incomplete: see the details under the build contents."))
             }
 
             // Command preview

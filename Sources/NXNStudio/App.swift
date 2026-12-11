@@ -144,6 +144,8 @@ struct NXNStudioApp: App {
                     .keyboardShortcut("2", modifiers: .command)
                 Button("Construire") { state.route = .build }
                     .keyboardShortcut("3", modifiers: .command)
+                Button("Mods") { state.route = .mods }
+                    .keyboardShortcut("6", modifiers: .command)
                 Button("Nouveautés") { state.route = .news }
                     .keyboardShortcut("4", modifiers: .command)
                 Button("Réglages") { state.route = .settings }
@@ -253,14 +255,23 @@ enum Snapshotter {
             state.repoPath = repo
         }
         state.refreshRepo()
-        if route == .build, let game = state.games.first(where: { $0.name.contains("Mario") }) ?? state.games.first {
+        let wantedGame = value(of: "--game", in: CommandLine.arguments) ?? "Mario"
+        if route == .build, let game = state.games.first(where: { $0.name.localizedCaseInsensitiveContains(wantedGame) }) ?? state.games.first {
             state.selection = game
             state.draft.sourcePath = value(of: "--source", in: CommandLine.arguments)
                 ?? repo + "/fixtures/\(game.id)"
             state.draft.keysPath = value(of: "--keys", in: CommandLine.arguments) ?? state.keysPath
             state.draft.platform = .macApp
         }
+        if CommandLine.arguments.contains("--dock") {
+            state.navigationStyle = .dock
+        }
         state.route = route
+        if route == .mods {
+            state.selection = state.games.first(where: { $0.name.localizedCaseInsensitiveContains("Smash") })
+                ?? state.games.first(where: { $0.name.localizedCaseInsensitiveContains("Mario") })
+                ?? state.games.first
+        }
 
         #if DEBUG
         if CommandLine.arguments.contains("--demo-monitor") {

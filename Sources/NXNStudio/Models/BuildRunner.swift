@@ -165,6 +165,32 @@ final class BuildRunner: ObservableObject {
         let isPackageFile = sourceURL.isFileURL
             && packageExtensions.contains(sourceURL.pathExtension.lowercased())
 
+        // A package whose own table runs past its end cannot be read: nxnative
+        // would list it as damaged and then report no base game. Stop first,
+        // naming the file and how much of it is missing (a cut-off download).
+        if isPackageFile {
+            let integrity = PackageInspector.inspect(sourceURL)
+            if integrity.isBlocking {
+                let name = sourceURL.lastPathComponent
+                let message: String
+                if case .incomplete = integrity {
+                    let missing = ByteCountFormatter.string(fromByteCount: integrity.missingBytes ?? 0,
+                                                            countStyle: .file)
+                    message = L.t("Base incomplète : il manque \(missing) dans « \(name) ». Retélécharge le paquet complet, puis relance la build.",
+                                  "Incomplete base: \(missing) are missing from “\(name)”. Download the complete package again, then start the build.")
+                } else if case .unreadable(let reason) = integrity {
+                    message = L.t("« \(name) » n'est pas un paquet lisible (\(reason)).",
+                                  "“\(name)” is not a readable package (\(reason)).")
+                } else {
+                    message = L.t("« \(name) » est incomplet.", "“\(name)” is incomplete.")
+                }
+                phase = .failed(message)
+                lastError = message
+                finishedAt = Date()
+                return
+            }
+        }
+
         // The extracted game and the packaged app need room; stop before the
         // pipeline starts rather than half-way through. Check the volume that
         // will actually hold the extraction (the staging folder for package

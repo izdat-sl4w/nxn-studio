@@ -33,39 +33,84 @@ struct BuildPackage: Identifiable, Hashable {
     var kind: Kind
     var versionToken: String?
     var size: Int64
+    var titleID: String?
+    var integrity: PackageIntegrity = .unchecked
 
     var versionLabel: String { versionToken ?? "v?" }
 
     var sizeLabel: String {
         ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
     }
+
+    /// Nil when the file is whole (or its format is not checked).
+    var problemLabel: String? { integrity.shortLabel }
 }
 
 enum BuildContent {
-    /// Packages sitting beside the selected file, classified from their name.
-    static func packages(beside source: URL, baseID: String?) -> [BuildPackage] {
-        let folder = source.deletingLastPathComponent()
-        let files = (try? FileManager.default.contentsOfDirectory(
-            at: folder,
-            includingPropertiesForKeys: [.fileSizeKey],
-            options: [.skipsHiddenFiles]
-        )) ?? []
+    static let packageExtensions: Set<String> = ["nsp", "nsz", "xci", "xcz"]
 
-        let base = baseID?.uppercased()
+    /// Packages sitting beside the selected file, plus those of a chosen DLC
+    /// folder, classified from their name. The DLC folder may store its packs in
+    /// subfolders (one per wave, say): it is walked two levels deep, and a base
+    /// game found there is never taken as this build's base.
+    static func packages(beside source: URL, baseID: String?, dlcFolder: URL? = nil) -> [BuildPackage] {
+        let folder = source.deletingLastPathComponent()
         let selectedName = source.lastPathComponent
+        let base = baseID?.uppercased()
         let selectedID = titleID(in: selectedName) ?? base
 
-        var result: [BuildPackage] = files
-            .filter { ["nsp", "nsz", "xci", "xcz"].contains($0.pathExtension.lowercased()) }
-            .map { url in
-                let name = url.lastPathComponent
-                let id = titleID(in: name)
-                let version = versionToken(in: name)
-                let kind = classify(id: id, version: version, base: selectedID)
-                let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
-                return BuildPackage(path: url.path, name: name, kind: kind,
-                                    versionToken: version, size: size)
+        var urls = packageFiles(in: folder, maxDepth: 1)
+        var seen = Set(urls.map { $0.standardizedFileURL.path })
+        if let dlcFolder {
+            for url in packageFiles(in: dlcFolder, maxDepth: 2) {
+                if seen.insert(url.standardizedFileURL.path).inserted {
+                    urls.append(url)
+                }
             }
+        }
+
+        let sourceFolder = folder.standardizedFileURL.path
+        var result: [BuildPackage] = urls.map { url in
+            let name = url.lastPathComponent
+            let id = titleID(in: name)
+            var kind = classify(id: id, version: versionToken(in: name), base: selectedID)
+            if kind == .base, url.deletingLastPathComponent().standardizedFileURL.path != sourceFolder {
+                kind = .other   // a DLC folder holds packs, never the base game
+            }
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+            return BuildPackage(path: url.path, name: name, kind: kind,
+                                versionToken: versionToken(in: name), size: size,
+                                titleID: id,
+                                integrity: PackageInspector.inspect(url))
+        }
+
+        // The same pack can sit beside the base and in the DLC folder (or twice
+        // in the folder). nxnative refuses two updates of a version and a DLC
+        // more than once, so one entry is kept per pack: the highest version
+        // for a DLC, one per version for an update.
+        var merged: [BuildPackage] = []
+        var dlcIndex: [String: Int] = [:]
+        var updateKeys = Set<String>()
+        for package in result {
+            switch package.kind {
+            case .dlc:
+                guard let id = package.titleID else { merged.append(package); continue }
+                if let index = dlcIndex[id] {
+                    if versionNumber(package) > versionNumber(merged[index]) { merged[index] = package }
+                } else {
+                    dlcIndex[id] = merged.count
+                    merged.append(package)
+                }
+            case .update:
+                guard let id = package.titleID else { merged.append(package); continue }
+                if updateKeys.insert("\(id)-\(package.versionToken ?? "")").inserted {
+                    merged.append(package)
+                }
+            default:
+                merged.append(package)
+            }
+        }
+        result = merged
 
         // The file the user picked is always the base of the list.
         if let index = result.firstIndex(where: { $0.name == selectedName }) {
@@ -73,7 +118,9 @@ enum BuildContent {
         } else {
             let size = (try? source.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
             result.append(BuildPackage(path: source.path, name: selectedName, kind: .base,
-                                       versionToken: versionToken(in: selectedName), size: size))
+                                       versionToken: versionToken(in: selectedName), size: size,
+                                       titleID: titleID(in: selectedName),
+                                       integrity: PackageInspector.inspect(source)))
         }
 
         let order: [BuildPackage.Kind: Int] = [.base: 0, .update: 1, .dlc: 2, .other: 3]
@@ -84,14 +131,45 @@ enum BuildContent {
         }
     }
 
+    /// Every package file under a folder, at most `maxDepth` levels below it.
+    static func packageFiles(in folder: URL, maxDepth: Int) -> [URL] {
+        let keys: [URLResourceKey] = [.isRegularFileKey]
+        guard let enumerator = FileManager.default.enumerator(
+            at: folder,
+            includingPropertiesForKeys: keys,
+            options: [.skipsHiddenFiles, .skipsPackageDescendants]
+        ) else { return [] }
+
+        var files: [URL] = []
+        for case let url as URL in enumerator {
+            if enumerator.level > maxDepth {
+                enumerator.skipDescendants()
+                continue
+            }
+            guard packageExtensions.contains(url.pathExtension.lowercased()) else { continue }
+            files.append(url)
+        }
+        return files
+    }
+
+    /// `[01006A800016E000]` or `(01006A800016E000)`: dumps name the title ID in
+    /// either, and the base is often the parenthesised one.
     static func titleID(in name: String) -> String? {
-        guard let range = name.range(of: "\\[[0-9A-Fa-f]{16}\\]", options: .regularExpression) else { return nil }
+        guard let range = name.range(of: "[\\[(][0-9A-Fa-f]{16}[\\])]", options: .regularExpression) else { return nil }
         return String(name[range].dropFirst().dropLast()).uppercased()
     }
 
     static func versionToken(in name: String) -> String? {
         guard let range = name.range(of: "\\[v[0-9]+\\]", options: .regularExpression) else { return nil }
         return String(name[range].dropFirst().dropLast())
+    }
+
+    /// `base …000`, `update …800`, `DLC = base + 0x1000 + index` (nxnative's
+    /// own rule, build_ipa_from_nsp.py): the update shares the base's 12-hex
+    /// prefix, so the low 12 bits decide between an update and a DLC.
+    private static func versionNumber(_ package: BuildPackage) -> Int {
+        guard let token = package.versionToken else { return 0 }
+        return Int(token.dropFirst()) ?? 0
     }
 
     private static func classify(id: String?, version: String?, base: String?) -> BuildPackage.Kind {
@@ -102,8 +180,11 @@ enum BuildContent {
         if id == base {
             return number == 0 ? .base : .update
         }
-        // DLC packs share the first 12 hex digits of the base title ID.
-        if id.hasPrefix(String(base.prefix(12))) { return .dlc }
+        let sameApplication = id.count == 16 && base.count == 16 && id.hasPrefix(base.prefix(12))
+        if sameApplication, let low = Int(id.suffix(3), radix: 16), low == 0x800 {
+            return .update
+        }
+        if sameApplication { return .dlc }
         return .other
     }
 }

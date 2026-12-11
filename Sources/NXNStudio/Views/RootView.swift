@@ -22,6 +22,7 @@ struct RootView: View {
                         case .library: LibraryView()
                         case .launcher: LauncherView()
                         case .build: BuildView()
+                        case .mods: ModsView()
                         case .news: NewsView()
                         case .settings: SettingsView()
                         }

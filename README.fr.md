@@ -93,6 +93,23 @@ Le client ID reste dans les préférences, le secret dans le **Keychain**. Les v
 
 ![Visuels IGDB](docs/igdb.jpg)
 
+## Mods (GameBanana)
+
+L'onglet **Mods** (`⌘6`) associe un jeu à sa page GameBanana et liste ses mods, les plus récents ou les plus populaires, avec une recherche dans le jeu. **Installer** télécharge le fichier, le décompresse (zip, 7z, rar ; 7z/rar demandent `brew install sevenzip`) et le range dans :
+
+```
+~/Library/Application Support/NXN Studio/Mods/<title ID>/<mod>/
+  romfs/      les fichiers lus à la place de ceux du jeu
+  exefs/      plugins de code (subsdk), préparés dans exefs/nxnative/
+  mod.json    nom, auteur, source, état
+```
+
+Activer un mod réécrit `DM_ROMFS_OVERLAY` dans `~/Library/Application Support/nxnative/<title ID>/env.txt` ; l'hôte Mac superpose les mods activés au RomFS du jeu à son prochain lancement (l'app construite lit ce fichier elle-même, donc cela marche aussi pour les apps déjà installées). Les autres variables du fichier sont conservées. Un `exefs/main` est refusé, comme le refuse nxnative ; les overlays visant un DLC sont listés mais pas encore appliqués.
+
+Un mod s'exécute avec le jeu : n'installez que des sources de confiance. La page de build du jeu affiche la même liste, avec un interrupteur par mod.
+
+![Mods](docs/mods.jpg)
+
 ### Mises à jour
 
 Dans l'app, **menu NXN Studio → Vérifier les mises à jour…** affiche une feuille avec les notes, **Télécharger le DMG** ou **Installer maintenant** (téléchargement, vérification de la signature, remplacement dans `Applications`, relance). Sans clé publique ou sans signature dans le manifeste, seule le téléchargement manuel est proposé.
@@ -128,7 +145,7 @@ Le client ne modifie pas nxnative : il appelle `scripts/build_ipa_from_nsp.py` a
 
 ## Raccourcis
 
-- `⌘1` bibliothèque, `⌘2` launcher, `⌘3` construire, `⌘4` nouveautés, `⌘5` réglages
+- `⌘1` bibliothèque, `⌘2` launcher, `⌘3` construire, `⌘4` nouveautés, `⌘5` réglages, `⌘6` mods
 - `⌘R` réanalyser les profils
 - `⇧⌘D` vérifier l'environnement
 

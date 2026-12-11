@@ -2,6 +2,15 @@
 
 **English** · [Français](CHANGELOG.fr.md)
 
+## 1.7.0
+
+- **Mods tab** (`⌘6`): links the selected game to its GameBanana page, browses and searches that game's mods and installs them in one click (zip, 7z, rar).
+- Mods live under `~/Library/Application Support/NXN Studio/Mods/<title ID>/` and are enabled through `DM_ROMFS_OVERLAY` in the player's `env.txt`; code plugins (`exefs/subsdk`) are prepared with nxnative's `prepare_mod.py`. The build page lists the game's installed mods with on/off switches.
+- NSP/NSZ completeness check before a build: a cut-off download is named with the missing bytes instead of failing inside nxnative.
+- DLC folder picker for packages kept away from the base; update/DLC classification corrected (`…800` update, `+0x1000` DLC).
+
+- Popular ranks GameBanana's default feed by likes and views (its API has no all-time popularity sort), so the tab surfaces liked mods instead of the newest list again.
+
 ## 1.6.0
 
 - Update feed and repository links moved to the new account name. Installs of 1.5.0 keep updating through the previous address until this release is out.

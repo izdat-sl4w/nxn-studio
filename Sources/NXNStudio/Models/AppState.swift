@@ -13,7 +13,7 @@ enum NavigationStyle: String, CaseIterable, Identifiable, Codable {
 }
 
 enum Route: String, CaseIterable, Identifiable {
-    case library, launcher, build, news, settings
+    case library, launcher, build, mods, news, settings
     var id: String { rawValue }
 
     var title: String {
@@ -21,6 +21,7 @@ enum Route: String, CaseIterable, Identifiable {
         case .library: return L.t("Bibliothèque")
         case .launcher: return L.t("Launcher")
         case .build: return L.t("Construire")
+        case .mods: return L.t("Mods")
         case .news: return L.t("Nouveautés")
         case .settings: return L.t("Réglages")
         }
@@ -31,6 +32,7 @@ enum Route: String, CaseIterable, Identifiable {
         case .library: return "square.grid.2x2"
         case .launcher: return "play.rectangle.on.rectangle"
         case .build: return "bolt.fill"
+        case .mods: return "puzzlepiece.extension.fill"
         case .news: return "sparkles"
         case .settings: return "slider.horizontal.3"
         }
@@ -83,6 +85,11 @@ final class AppState: ObservableObject {
     @Published var keysPath: String = "" {
         didSet { defaults.set(keysPath, forKey: "keysPath") }
     }
+    /// Packages picked from a folder other than the game's (DLC dumps kept
+    /// apart, one folder per wave). Empty means "beside the base only".
+    @Published var dlcFolderPath: String = "" {
+        didSet { defaults.set(dlcFolderPath, forKey: "dlcFolderPath") }
+    }
     @Published var defaultPlatform: BuildPlatform = .macApp {
         didSet { defaults.set(defaultPlatform.rawValue, forKey: "defaultPlatform") }
     }
@@ -100,6 +107,10 @@ final class AppState: ObservableObject {
     let updates = UpdateService()
     let setup = SetupService()
     let launcher = LauncherStore()
+    let mods = ModStore()
+    let gameBanana = GameBanana()
+    /// GameBanana page chosen per Switch title ID (persisted).
+    @Published private(set) var gameBananaLinks: [String: GBLink] = [:]
     /// Turned off by the snapshotter so demo states are not overwritten by a
     /// real git check.
     var autoCheckUpdates = true
@@ -139,12 +150,17 @@ final class AppState: ObservableObject {
             ? storedRepo
             : AppState.detectRepoPath()
         keysPath = defaults.string(forKey: "keysPath") ?? AppState.detectKeysPath()
+        dlcFolderPath = defaults.string(forKey: "dlcFolderPath") ?? ""
         if let raw = defaults.string(forKey: "defaultPlatform"),
            let platform = BuildPlatform(rawValue: raw) {
             defaultPlatform = platform
         }
         records = AppState.loadRecords()
         draft.platform = defaultPlatform
+        if let data = defaults.data(forKey: "gameBananaLinks"),
+           let links = try? JSONDecoder().decode([String: GBLink].self, from: data) {
+            gameBananaLinks = links
+        }
 
         news.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
@@ -156,6 +172,12 @@ final class AppState: ObservableObject {
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
         updates.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        mods.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        gameBanana.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
         setup.objectWillChange
@@ -225,6 +247,48 @@ final class AppState: ObservableObject {
         panel.canChooseFiles = true
         panel.allowsMultipleSelection = false
         if panel.runModal() == .OK, let url = panel.url { keysPath = url.path }
+    }
+
+    func chooseDLCFolder() {
+        let panel = NSOpenPanel()
+        panel.title = L.t("Dossier des DLC", "DLC folder")
+        panel.message = L.t("Les paquets DLC (et mises à jour) d'un autre dossier, sous-dossiers compris.",
+                            "DLC packs (and updates) kept in another folder, subfolders included.")
+        panel.prompt = L.t("Choisir", "Choose")
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url { dlcFolderPath = url.path }
+    }
+
+    // MARK: GameBanana
+
+    func gbLink(for titleID: String) -> GBLink? {
+        gameBananaLinks[titleID.uppercased()]
+    }
+
+    func linkGameBanana(_ game: GBGame, to titleID: String) {
+        let key = titleID.uppercased()
+        gameBananaLinks[key] = GBLink(gameID: game.id, name: game._sName,
+                                      iconURL: game.iconURL?.absoluteString)
+        saveGBLinks()
+    }
+
+    func unlinkGameBanana(_ titleID: String) {
+        gameBananaLinks.removeValue(forKey: titleID.uppercased())
+        saveGBLinks()
+    }
+
+    private func saveGBLinks() {
+        if let data = try? JSONEncoder().encode(gameBananaLinks) {
+            defaults.set(data, forKey: "gameBananaLinks")
+        }
+    }
+
+    /// Opens the Mods tab on a game, keeping the build selection in step.
+    func openMods(for game: Game? = nil) {
+        if let game { selection = game }
+        route = .mods
     }
 
     // MARK: Selection & draft

@@ -46,6 +46,102 @@ final class LogicTests: XCTestCase {
         XCTAssertTrue(packages.contains { $0.kind == .other })
     }
 
+    func testUpdateIsNotADLC() throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nxn-kinds-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let base = "01006A800016E000"
+        let names = [
+            "[Game] Smash [\(base)][v0].nsp",
+            "[Update] Smash [01006A800016E800][v2031616].nsp",
+            "[DLC] Smash [01006A800016F002][v65536].nsp",
+        ]
+        for name in names {
+            try writePFS0(at: folder.appendingPathComponent(name))
+        }
+
+        let packages = BuildContent.packages(beside: folder.appendingPathComponent(names[0]), baseID: base)
+        XCTAssertEqual(packages.filter { $0.kind == .update }.count, 1)
+        XCTAssertEqual(packages.filter { $0.kind == .dlc }.count, 1)
+    }
+
+    func testDLCFolderIsMergedOnce() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nxn-dlc-\(UUID().uuidString)")
+        let source = root.appendingPathComponent("game")
+        let dlc = root.appendingPathComponent("dlc/wave 1")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dlc, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let base = "01006A800016E000"
+        let baseFile = source.appendingPathComponent("[Game] Smash [\(base)][v0].nsp")
+        try writePFS0(at: baseFile)
+        try writePFS0(at: source.appendingPathComponent("[Update] Smash [01006A800016E800][v2031616].nsp"))
+        let pack = dlc.appendingPathComponent("[DLC] Smash [01006A800016F002][v65536].nsp")
+        try writePFS0(at: pack)
+
+        let besideOnly = BuildContent.packages(beside: baseFile, baseID: base)
+        XCTAssertEqual(besideOnly.count, 2)
+
+        let merged = BuildContent.packages(beside: baseFile, baseID: base, dlcFolder: root.appendingPathComponent("dlc"))
+        XCTAssertEqual(merged.count, 3)
+        let dlcPaths = merged.filter { $0.kind == .dlc }
+            .map { URL(fileURLWithPath: $0.path).resolvingSymlinksInPath().path }
+        XCTAssertEqual(dlcPaths, [pack.resolvingSymlinksInPath().path])
+        XCTAssertEqual(merged.filter { $0.kind == .base }.count, 1)
+    }
+
+    func testDLCFolderDuplicateIsIgnored() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nxn-dup-\(UUID().uuidString)")
+        let source = root.appendingPathComponent("game")
+        let dlc = root.appendingPathComponent("dlc")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dlc, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let base = "01006A800016E000"
+        let baseFile = source.appendingPathComponent("[Game] Smash [\(base)][v0].nsp")
+        try writePFS0(at: baseFile)
+        let packName = "[DLC] Smash [01006A800016F002][v65536].nsp"
+        try writePFS0(at: source.appendingPathComponent(packName))
+        try writePFS0(at: dlc.appendingPathComponent(packName))
+
+        let merged = BuildContent.packages(beside: baseFile, baseID: base, dlcFolder: dlc)
+        XCTAssertEqual(merged.filter { $0.kind == .dlc }.count, 1,
+                       "the same DLC from two folders must be listed once")
+    }
+
+    // MARK: Package integrity
+
+    func testPFS0Integrity() throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nxn-pfs0-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let whole = folder.appendingPathComponent("whole.nsp")
+        let data = pfs0(payload: Data("abcd".utf8))
+        try data.write(to: whole)
+        XCTAssertEqual(PackageInspector.inspect(whole), .ok)
+
+        let cut = folder.appendingPathComponent("cut.nsp")
+        try data.prefix(data.count - 2).write(to: cut)
+        XCTAssertEqual(PackageInspector.inspect(cut), .incomplete(declared: Int64(data.count), actual: Int64(data.count - 2)))
+        XCTAssertEqual(PackageInspector.inspect(cut).missingBytes, 2)
+
+        let headerOnly = folder.appendingPathComponent("header.nsp")
+        try data.prefix(20).write(to: headerOnly)
+        XCTAssertTrue(PackageInspector.inspect(headerOnly).isBlocking)
+
+        let junk = folder.appendingPathComponent("junk.nsp")
+        try Data("x".utf8).write(to: junk)
+        XCTAssertTrue(PackageInspector.inspect(junk).isBlocking)
+    }
+
     // MARK: Title matching (IGDB)
 
     func testTitleMatching() {
@@ -179,4 +275,33 @@ extension LogicTests {
         XCTAssertNotNil(python)
         if let python { XCTAssertTrue(FileManager.default.isExecutableFile(atPath: python)) }
     }
+}
+
+// MARK: - PFS0 fixtures
+
+private func le32(_ value: UInt32) -> Data {
+    withUnsafeBytes(of: value.littleEndian) { Data($0) }
+}
+
+private func le64(_ value: UInt64) -> Data {
+    withUnsafeBytes(of: value.littleEndian) { Data($0) }
+}
+
+/// A minimal one-file NSP: header, entry table, one NUL name, payload.
+private func pfs0(payload: Data) -> Data {
+    var data = Data("PFS0".utf8)
+    data.append(le32(1))            // one entry
+    data.append(le32(1))            // one NUL in the name table
+    data.append(le32(0))            // reserved
+    data.append(le64(0))            // entry offset, from the payload
+    data.append(le64(UInt64(payload.count)))
+    data.append(le32(0))            // name offset
+    data.append(le32(0))            // reserved
+    data.append(0)                  // name table
+    data.append(payload)
+    return data
+}
+
+private func writePFS0(at url: URL, payload: Data = Data("abcd".utf8)) throws {
+    try pfs0(payload: payload).write(to: url)
 }
